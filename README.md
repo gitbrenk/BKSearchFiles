@@ -7,7 +7,7 @@ A local web app that finds every file in a folder, and all of its subfolders, th
 
 ## Setup
 
-Requires Node.js 20 or later.
+Requires Node.js 20.9 or later on Windows. See [REQUIREMENTS.md](REQUIREMENTS.md).
 
 ```bash
 npm install
@@ -50,4 +50,4 @@ Safety limits: a search stops after 50,000 files, 1,000 matching files, or 30 se
 | `npm run lint`  | ESLint                             |
 | `npm test`      | Unit tests (Vitest)                |
 
-See [AGENTS.md](AGENTS.md) for the full specification.
+See [REQUIREMENTS.md](REQUIREMENTS.md) for all dependencies and [AGENTS.md](AGENTS.md) for the full specification.
