@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import type { SearchResponse } from "@/lib/types";
+import { canOpenWithDefaultApp, extensionOf } from "@/lib/openRules";
+import type { ApiError, OpenRequest, SearchResponse } from "@/lib/types";
 
 const nf = new Intl.NumberFormat();
 
@@ -35,6 +36,75 @@ function CopyButton({ text }: { text: string }) {
     >
       {copied ? "Copied" : "Copy path"}
     </button>
+  );
+}
+
+type OpenState = { busy: OpenRequest["app"] | null; error: string | null };
+
+/** "Open" (associated app) and "Notepad" buttons for one result. */
+function OpenButtons({ path }: { path: string }) {
+  const [state, setState] = useState<OpenState>({ busy: null, error: null });
+  const ext = extensionOf(path);
+  const allowDefault = canOpenWithDefaultApp(path);
+
+  async function open(app: OpenRequest["app"]) {
+    setState({ busy: app, error: null });
+    try {
+      const body: OpenRequest = { path, app };
+      const res = await fetch("/api/open", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as Partial<ApiError>;
+        setState({ busy: null, error: data.error ?? `Couldn't open the file (${res.status}).` });
+        return;
+      }
+      setState({ busy: null, error: null });
+    } catch {
+      setState({ busy: null, error: "Could not reach the server." });
+    }
+  }
+
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <div className="flex flex-wrap justify-end gap-1.5">
+        {allowDefault ? (
+          <button
+            type="button"
+            className="btn-primary px-2 py-1 text-xs"
+            disabled={state.busy !== null}
+            onClick={() => open("default")}
+            title={ext ? `Open with the app for ${ext} files` : "Open with the associated app"}
+          >
+            {state.busy === "default" ? "Opening…" : "Open"}
+          </button>
+        ) : (
+          <span
+            className="self-center text-xs text-zinc-500"
+            title={`${ext} files run a program when opened, so they open in Notepad only`}
+          >
+            Notepad only
+          </span>
+        )}
+        <button
+          type="button"
+          className="btn-secondary px-2 py-1 text-xs"
+          disabled={state.busy !== null}
+          onClick={() => open("notepad")}
+          title="Open in Notepad"
+        >
+          {state.busy === "notepad" ? "Opening…" : "Notepad"}
+        </button>
+        <CopyButton text={path} />
+      </div>
+      {state.error && (
+        <p role="alert" className="max-w-xs text-right text-xs text-red-700 dark:text-red-400">
+          {state.error}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -80,18 +150,15 @@ export default function ResultsList({ result }: { result: SearchResponse }) {
       {n > 0 && (
         <ul className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
           {result.matches.map((m) => (
-            <li key={m.path} className="flex items-start gap-3 p-3">
+            <li key={m.path} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-start sm:gap-3">
               <div className="min-w-0 flex-1">
                 <p className="font-medium break-all">{m.relativePath}</p>
                 <p className="font-mono text-xs break-all text-zinc-500">{m.path}</p>
+                <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
+                  {nf.format(m.matchCount)} {m.matchCount === 1 ? "match" : "matches"} · {formatBytes(m.sizeBytes)}
+                </p>
               </div>
-              <div className="flex shrink-0 flex-col items-end gap-1 text-xs text-zinc-600 dark:text-zinc-400">
-                <span>
-                  {nf.format(m.matchCount)} {m.matchCount === 1 ? "match" : "matches"}
-                </span>
-                <span>{formatBytes(m.sizeBytes)}</span>
-              </div>
-              <CopyButton text={m.path} />
+              <OpenButtons path={m.path} />
             </li>
           ))}
         </ul>

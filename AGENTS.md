@@ -20,6 +20,7 @@ The user opens the app in a browser and:
 - Search button (also triggered by pressing Enter in either field).
 - Results list showing each matching file's full path and its path relative to the searched folder.
 - **The search always covers the specified folder and all of its subfolders, at every depth.** This is not optional and has no toggle.
+- **Open buttons on each result:** **Open** opens the file with the app Windows associates with its extension; **Notepad** opens it in Notepad. Files whose associated app would *run* them (see §4, `POST /api/open`) get Notepad only.
 - Clear status messages: searching, "N files matched (M scanned)", no matches, errors (folder not found, not a directory, permission denied).
 
 ### Nice to have (only after v1 works)
@@ -69,6 +70,8 @@ src/
         route.ts            # POST /api/search — runs the search on the server
       folders/
         route.ts            # GET /api/folders — lists subfolders for the picker
+      open/
+        route.ts            # POST /api/open — opens a result in its app or Notepad
   components/
     SearchForm.tsx          # "use client": inputs, button, state, fetch call
     FolderPicker.tsx        # "use client": modal dialog to browse and choose a folder
@@ -78,18 +81,21 @@ src/
     folders.ts              # Lists drives / roots and the subfolders of a folder
     paths.ts                # Normalizes user paths, checks a folder exists
     errors.ts               # HttpError (status + safe message), fs error helpers
-    api.ts                  # Turns thrown errors into JSON responses
+    api.ts                  # JSON error responses, same-origin check, JSON body parsing
+    opener.ts               # Opens files: allow-list of search results, launch commands
+    openRules.ts            # Client-safe: which extensions may use their associated app
     types.ts                # Shared request/response types
 tests/
   helpers.ts                # Temp folders, writing fixtures, locking a folder
   search.test.ts            # Vitest tests using a temp directory fixture
   folders.test.ts
+  open.test.ts              # Uses a fake launcher: never opens real windows
 vitest.config.mts
 AGENTS.md
 README.md
 ```
 
-Keep **all filesystem code in `src/lib/`** (`search.ts`, `folders.ts`, `paths.ts`) and call it only from the route handlers. Client components must never import `fs`, `path` or anything in `src/lib/` except `types.ts`.
+Keep **all filesystem and process code in `src/lib/`** (`search.ts`, `folders.ts`, `paths.ts`, `opener.ts`) and call it only from the route handlers. Client components must never import `fs`, `path`, `child_process` or anything in `src/lib/` except `types.ts` and `openRules.ts`.
 
 ---
 
@@ -171,6 +177,32 @@ interface FolderEntry {
 ```
 
 Errors use the same `{ error }` shape and status codes as `/api/search` (404 for a missing folder, 400 for a path that isn't a folder). Use `readdir({ withFileTypes: true })` and keep only directories; don't follow symlinks or junctions.
+
+### `POST /api/open`
+
+Opens one search result on the user's desktop.
+
+```ts
+interface OpenRequest {
+  path: string;                // absolute path of a file returned by a search
+  app: "default" | "notepad";  // associated app, or Notepad
+}
+```
+
+Returns `{ ok: true }` once the app process has started. Rules, enforced on the server:
+
+- **Same-origin only.** Both POST routes call `assertSameOrigin()`: `Content-Type` must be `application/json` (else 415), and `Origin` / `Sec-Fetch-Site` must not point to another site (else 403). Otherwise any website open in the browser could make requests to `127.0.0.1`.
+- **Only search results.** `/api/search` records every result path in an in-memory allow-list (kept on `globalThis`, capped at 20,000 paths). `/api/open` refuses any other path with 403. Restarting the server clears the list.
+- **No running code.** `"default"` is refused (403) for extensions in `RUNNABLE_EXTENSIONS` (`src/lib/openRules.ts`): files whose associated app runs them instead of showing them (`.exe`, `.bat`, `.cmd`, `.ps1`, `.js`, `.vbs`, `.lnk`, `.hta`, `.reg`, `.msi`, …). `.js` matters most: Windows runs it with Windows Script Host. The UI hides the Open button for these and shows "Notepad only".
+- 404 if the file no longer exists, 400 for a relative path or an unknown `app`.
+
+How files are opened on Windows (`openCommand()` in `src/lib/opener.ts`):
+
+- Notepad: `spawn("notepad.exe", [path])`, detached.
+- Associated app: `powershell.exe -NoProfile -NonInteractive -Command "Invoke-Item -LiteralPath $env:BK_OPEN_PATH"`, with the path passed in the `BK_OPEN_PATH` environment variable. The path is **never** put into a command line, so names containing `&`, quotes or `$` can't inject commands. Do not switch to `cmd /c start` or `exec()`.
+- **Don't spawn PowerShell with `detached: true`.** A detached, console-less PowerShell exits successfully but silently fails to start the associated app (verified on Windows 11 with the Store Notepad). Only Notepad is detached.
+- macOS uses `open` / `open -e`; Linux uses `xdg-open`.
+
 ---
 
 ## 5. Search behaviour (`src/lib/search.ts`)
@@ -226,9 +258,13 @@ The browser can't hand a web page a real folder path, so the picker is built int
 - Keyboard: arrow keys move through the list, Enter opens, Backspace goes up, Escape cancels.
 - Shows a loading state while a listing is fetched. If a folder can't be listed, show "You don't have permission to open this folder" and still allow going back.
 - Do **not** use `<input type="file" webkitdirectory>` or `showDirectoryPicker()`: neither gives the server a real path, and the first one uploads every file in the folder.
-- Disable the button while a search is running, or while either field is empty; show a spinner/"Searching…" text.
+
+### Search form and results
+
+- Disable the Search button while a search is running, or while either field is empty; show "Searching…" and a Cancel button.
 - After the search, show a summary line: `12 files contain "foo" — 3,402 files in 87 folders scanned in 1.2s`. If `truncated`, show a warning that results are incomplete. If `foldersSkipped > 0`, show a warning listing the subfolders that couldn't be searched.
-- Results: one row per file, showing `relativePath` prominently and the full path smaller underneath, plus the match count.
+- Results: one row per file, showing `relativePath` prominently, the full path smaller underneath, then match count and size.
+- Each row has buttons: **Open** (associated app; replaced by the text "Notepad only" for runnable extensions), **Notepad**, and **Copy path**. While opening, the clicked button shows "Opening…"; if the server refuses or fails, show its message under the buttons with `role="alert"`.
 - Show API errors in a visible, accessible alert (`role="alert"`).
 - Accessible: real `<label>` elements, keyboard usable, visible focus states, works at narrow widths.
 
@@ -245,7 +281,7 @@ This app reads arbitrary files on the machine it runs on. Treat it as a **local-
 - `/api/folders` reveals the computer's folder names, which is another reason the server must stay bound to `127.0.0.1`. It returns folder names only, never file names or contents. If `SEARCH_ROOTS` is set, the picker starts at those roots and can't navigate above them.
 - Return only file paths and counts by default — not file contents. If matching-line previews are added, cap them (e.g. 3 lines × 200 chars per file).
 - Validate all request input on the server; never trust the client.
-- Never execute, write, move or delete files. The search is read-only.
+- Never write, move or delete files. Never run a found file as a program: opening goes only through `/api/open` and its rules (same-origin, search results only, runnable extensions get Notepad only, no shell command lines).
 - Optional: support an env var `SEARCH_ROOTS` (semicolon-separated) that, when set, restricts searches to folders inside those roots. Compare normalized, resolved paths (case-insensitive on Windows).
 
 ---
@@ -302,6 +338,15 @@ curl -X POST http://127.0.0.1:3000/api/search \
 - Returns the correct `parent`, and `null` at a drive root or `/`.
 - With no path, returns the starting locations (at least one drive or `/`, plus the home folder).
 - Errors for a nonexistent path and for a path that is a file.
+
+`tests/open.test.ts` covers opening, with a fake launcher so no windows appear:
+
+- Opens a search result in Notepad and with the associated app.
+- Refuses paths no search returned, and the associated app for runnable extensions (Notepad still allowed).
+- Never puts the path into a command line, even with `&`, `"` or `$` in the name.
+- `assertSameOrigin` allows the app's own requests and rejects other websites and non-JSON requests.
+
+To check real opening by hand: search, click **Notepad** and **Open** on a `.txt` result, and confirm the windows appear.
 
 Clean up the temp folder in `afterAll`.
 

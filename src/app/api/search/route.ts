@@ -1,5 +1,6 @@
-import { errorResponse } from "@/lib/api";
+import { assertSameOrigin, errorResponse, readJson } from "@/lib/api";
 import { HttpError } from "@/lib/errors";
+import { rememberOpenable } from "@/lib/opener";
 import { searchFolder } from "@/lib/search";
 import type { SearchRequest } from "@/lib/types";
 
@@ -33,13 +34,9 @@ function parseBody(body: unknown): SearchRequest {
 
 export async function POST(request: Request): Promise<Response> {
   try {
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch {
-      throw new HttpError(400, "Request body must be valid JSON.");
-    }
-    const result = await searchFolder(parseBody(body), request.signal);
+    assertSameOrigin(request);
+    const result = await searchFolder(parseBody(await readJson(request)), request.signal);
+    rememberOpenable(result.matches.map((m) => m.path));
     return Response.json(result);
   } catch (err) {
     return errorResponse(err, "POST /api/search");

@@ -59,6 +59,13 @@ export interface FolderListing {
   unreadable: boolean;
 }
 
+export interface OpenRequest {
+  /** Absolute path of a file returned by a search. */
+  path: string;
+  /** "default" = the app associated with the extension; "notepad" = Notepad. */
+  app: "default" | "notepad";
+}
+
 export interface ApiError {
   error: string;
 }

@@ -23,7 +23,13 @@ For development with live reload, use `npm run dev` instead.
 2. Type the text to find. Tick **Match case** if capitalisation matters.
 3. Click **Search** (or press Enter).
 
-Each result shows the file's path relative to the chosen folder, its full path, how many times the text appears, and a **Copy path** button.
+Each result shows the file's path relative to the chosen folder, its full path and how many times the text appears, with three buttons:
+
+- **Open** opens the file in the app Windows uses for that file type (for example Word for `.docx`).
+- **Notepad** opens it in Notepad.
+- **Copy path** copies the full path.
+
+Files that *run a program* when opened (such as `.js`, `.bat`, `.ps1` or `.exe`) show "Notepad only". They can be viewed in Notepad but never run from this app. Only files returned by a search can be opened, and only from this app's own page.
 
 What gets searched:
 
